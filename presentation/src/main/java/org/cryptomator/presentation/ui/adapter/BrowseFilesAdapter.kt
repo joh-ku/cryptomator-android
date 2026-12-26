@@ -198,15 +198,15 @@ constructor(
 		}
 
 		private fun bindNodeImage(node: CloudNodeModel<*>) {
-			val image = (node as? CloudFileModel)?.takeIf { mimeTypes.isImage(it.name) }
-			val thumbnail = image?.thumbnail
+			val file = (node as? CloudFileModel)?.takeIf { mimeTypes.supportsThumbnail(it.name) }
+			val thumbnail = file?.thumbnail
 			if (thumbnail != null) {
 				thumbnailLoader.load(thumbnail, binding.cloudNodeImage, bindCloudNodeImage(node))
 			} else {
 				binding.cloudNodeImage.setTag(R.id.thumbnail_key, null)
 				binding.cloudNodeImage.setImageResource(bindCloudNodeImage(node))
-				if (image?.toCloudNode() is CachedVaultFile) {
-					callback.onThumbnailMissing(image)
+				if (file?.toCloudNode() is CachedVaultFile) {
+					callback.onThumbnailMissing(file)
 				}
 			}
 		}
@@ -566,7 +566,7 @@ constructor(
 		fun onRetryUploadClicked(cloudFile: CloudFileModel)
 
 		/**
-		 * Called for each image of a vault that is shown without its thumbnail.
+		 * Called for each image or video of a vault that is shown without its thumbnail.
 		 */
 		fun onThumbnailMissing(cloudFile: CloudFileModel)
 	}

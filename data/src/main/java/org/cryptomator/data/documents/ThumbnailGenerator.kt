@@ -30,26 +30,35 @@ private const val THUMBNAIL_SIZE = 256
  *
  * Previews give way to the downloads someone waits for, e.g. to open a file: none is started while such a download
  * runs, and a preview's download that is running stops at its next progress and is asked for again. Making previews
- * goes on once the last such download has ended.
+ * goes on once the last such download has ended. They give way to a video that is played, too, and wait for its end.
+ *
+ * Of a video without a current local copy, only the parts needed for the preview are read, see [VideoThumbnails]. A small
+ * one is downloaded like an image. If its cloud can't read parts of files, it gets no preview. Neither does it while the
+ * network is metered. A preview that is done after its vault was locked is dropped.
  */
 class ThumbnailGenerator @JvmOverloads constructor(
 	private val store: ThumbnailStore,
 	private val metadataCache: DocumentMetadataCache,
 	private val contentCache: DocumentContentCache,
+	private val streams: DocumentStreams,
+	private val scheduler: CloudTaskScheduler,
 	private val events: VaultDocumentEvents,
 	private val temporaryDirectory: File,
+	private val isMetered: () -> Boolean,
 	private val executor: Executor = Executors.newSingleThreadExecutor { Thread(it, "ThumbnailGenerator").apply { isDaemon = true } },
-	private val makeThumbnail: (File) -> ByteArray? = ::jpegThumbnail
+	private val videoThumbnails: VideoThumbnails = VideoThumbnails(),
+	private val waitForVideo: () -> Unit = { Thread.sleep(1_000) },
+	private val makeImageThumbnail: (File) -> ByteArray? = ::jpegThumbnail
 ) {
 
 	/**
-	 * The images to make a preview of, the next one first; guarded by itself.
+	 * The images and videos to make a preview of, the next one first; guarded by itself.
 	 */
 	private val requested = ArrayDeque<VaultPath>()
 	private var isRunning = false
 
 	/**
-	 * The versions of images that could not be decoded, as `<id>-<version>`; guarded by [requested].
+	 * The versions of images and videos that could not be decoded, as `<id>-<version>`; guarded by [requested].
 	 */
 	private val undecodable = HashSet<String>()
 
@@ -58,7 +67,7 @@ class ThumbnailGenerator @JvmOverloads constructor(
 	}
 
 	/**
-	 * Asks for the previews of the images at [paths], ahead of the ones asked for before, in the order given.
+	 * Asks for the previews of the images and videos at [paths], ahead of the ones asked for before, in the order given.
 	 */
 	fun request(paths: List<VaultPath>) {
 		synchronized(requested) {
@@ -96,6 +105,9 @@ class ThumbnailGenerator @JvmOverloads constructor(
 				next
 			} ?: break
 			try {
+				while (streams.isVideoPlayed()) {
+					waitForVideo()
+				}
 				made = make(path) || made
 			} catch (e: Exception) {
 				if (generateSequence<Throwable>(e) { it.cause }.any { it is GaveWay }) {
@@ -114,35 +126,55 @@ class ThumbnailGenerator @JvmOverloads constructor(
 		}
 	}
 
+	private fun giveWay() {
+		if (contentCache.hasAwaitedDownloads() || streams.isVideoPlayed()) {
+			throw GaveWay()
+		}
+	}
+
 	/**
 	 * @return whether a preview was made
 	 */
 	private fun make(path: VaultPath): Boolean {
-		val metadata = metadataCache.cachedDocument(path)?.takeIf { it.isImage } ?: return false
+		val metadata = metadataCache.cachedDocument(path)?.takeIf { it.supportsThumbnail() } ?: return false
 		val version = store.version(metadata) ?: return false
 		val key = "${metadata.id}-$version"
 		if (store.thumbnail(metadata) != null || synchronized(requested) { key in undecodable }) {
 			return false
 		}
 		val copy = contentCache.currentCopy(path, metadata)
-		val image = copy ?: download(path)
-		try {
-			val thumbnail = makeThumbnail(image)
-			if (thumbnail == null) {
-				LOG.i("${metadataCache.logId(path)} can't be decoded")
-				synchronized(requested) {
-					undecodable.add(key)
-				}
-				return false
-			}
-			store.put(metadata, version, thumbnail)
-		} finally {
-			if (copy != null) {
+		val makeThumbnail = if (metadata.isVideo) videoThumbnails::fromFile else makeImageThumbnail
+		val thumbnail = when {
+			copy != null -> try {
+				makeThumbnail(copy)
+			} finally {
 				contentCache.release(copy)
-			} else {
-				image.delete()
+			}
+			metadata.isVideo && isMetered() && path.vault.cloud.requiresNetwork() -> return false
+			metadata.isVideo && (metadata.size ?: Long.MAX_VALUE) >= DocumentStreams.MIN_SIZE -> {
+				val stream = streams.open(path, forThumbnail = true) ?: return false
+				stream.use { videoThumbnails.fromStream(it, ::giveWay) }
+			}
+			else -> {
+				val downloaded = download(path)
+				try {
+					makeThumbnail(downloaded)
+				} finally {
+					downloaded.delete()
+				}
 			}
 		}
+		if (thumbnail == null) {
+			LOG.i("${metadataCache.logId(path)} can't be decoded")
+			synchronized(requested) {
+				undecodable.add(key)
+			}
+			return false
+		}
+		if (scheduler.isLocked(path.vault)) {
+			return false
+		}
+		store.put(metadata, version, thumbnail)
 		events.onChanged(requireNotNull(path.parent))
 		return true
 	}
@@ -151,11 +183,7 @@ class ThumbnailGenerator @JvmOverloads constructor(
 		temporaryDirectory.mkdirs()
 		val image = File.createTempFile("thumbnail", ".tmp", temporaryDirectory)
 		try {
-			contentCache.downloadUnrecorded(path, image, ProgressAware {
-				if (contentCache.hasAwaitedDownloads()) {
-					throw GaveWay()
-				}
-			})
+			contentCache.downloadUnrecorded(path, image, ProgressAware { giveWay() })
 		} catch (e: Exception) {
 			image.delete()
 			throw e
@@ -163,7 +191,7 @@ class ThumbnailGenerator @JvmOverloads constructor(
 		return image
 	}
 
-	private class GaveWay : CancellationException("Gave way to a download someone waits for")
+	private class GaveWay : CancellationException("Gave way to a download someone waits for or a video")
 }
 
 /**
@@ -182,7 +210,14 @@ private fun jpegThumbnail(image: File): ByteArray? {
 		sampleSize *= 2
 	}
 	val bitmap = BitmapFactory.decodeFile(image.path, BitmapFactory.Options().apply { inSampleSize = sampleSize }) ?: return null
-	val opaque = opaque(upright(bitmap, image))
+	return toJpeg(upright(bitmap, image))
+}
+
+/**
+ * [bitmap] on white, or null if it can't be encoded.
+ */
+internal fun toJpeg(bitmap: Bitmap): ByteArray? {
+	val opaque = opaque(bitmap)
 	return ByteArrayOutputStream().use { jpeg ->
 		if (opaque.compress(Bitmap.CompressFormat.JPEG, 85, jpeg)) jpeg.toByteArray() else null
 	}

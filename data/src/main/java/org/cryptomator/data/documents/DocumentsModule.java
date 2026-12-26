@@ -5,6 +5,7 @@ import android.content.Context;
 import org.cryptomator.data.db.dao.CachedFileDao;
 import org.cryptomator.data.db.dao.DocumentMetadataDao;
 import org.cryptomator.data.repository.DispatchingCloudContentRepository;
+import org.cryptomator.data.util.NetworkConnectionCheck;
 import org.cryptomator.domain.repository.CloudRepository;
 import org.cryptomator.domain.repository.VaultRepository;
 import org.cryptomator.util.file.MimeTypes;
@@ -54,8 +55,8 @@ public class DocumentsModule {
 
 	@Singleton
 	@Provides
-	public ThumbnailGenerator provideThumbnailGenerator(ThumbnailStore store, DocumentMetadataCache metadataCache, DocumentContentCache contentCache, VaultDocumentEvents events, Context context) {
-		return new ThumbnailGenerator(store, metadataCache, contentCache, events, new File(context.getCacheDir(), "thumbnails"));
+	public ThumbnailGenerator provideThumbnailGenerator(ThumbnailStore store, DocumentMetadataCache metadataCache, DocumentContentCache contentCache, DocumentStreams streams, CloudTaskScheduler scheduler, VaultDocumentEvents events, NetworkConnectionCheck networkConnectionCheck, Context context) {
+		return new ThumbnailGenerator(store, metadataCache, contentCache, streams, scheduler, events, new File(context.getCacheDir(), "thumbnails"), networkConnectionCheck::isMetered);
 	}
 
 	private static File copyDirectory(Context context) {

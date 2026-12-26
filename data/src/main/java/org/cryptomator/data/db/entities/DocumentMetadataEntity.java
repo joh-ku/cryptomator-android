@@ -163,8 +163,16 @@ public class DocumentMetadataEntity {
 		return mimeType.startsWith("image/");
 	}
 
+	public boolean isVideo() {
+		return mimeType.startsWith("video/");
+	}
+
 	public boolean isAudioOrVideo() {
-		return mimeType.startsWith("audio/") || mimeType.startsWith("video/");
+		return mimeType.startsWith("audio/") || isVideo();
+	}
+
+	public boolean supportsThumbnail() {
+		return isImage() || isVideo();
 	}
 
 	public Long getSize() {

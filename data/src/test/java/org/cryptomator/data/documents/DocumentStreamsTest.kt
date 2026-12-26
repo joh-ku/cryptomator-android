@@ -16,8 +16,10 @@ import org.cryptomator.domain.exception.PartialReadNotSupportedException
 import org.cryptomator.domain.repository.CloudContentRepository
 import org.cryptomator.domain.repository.CloudFileReader
 import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.mockito.kotlin.any
@@ -54,7 +56,8 @@ class DocumentStreamsTest {
 	private val cloudFile: CloudFile = mock()
 	private val reader: CloudFileReader = mock()
 	private val contentRepository: CloudContentRepository<Cloud, CloudNode, CloudFolder, CloudFile> = mock()
-	private val inTest = DocumentStreams(metadataCache, contentCache, scheduler, contentRepository)
+	private var seconds = 0L
+	private val inTest = DocumentStreams(metadataCache, contentCache, scheduler, contentRepository) { seconds * 1_000_000_000 }
 
 	init {
 		whenever(metadataCache.requireCachedDocument(path)).thenReturn(metadata)
@@ -205,5 +208,30 @@ class DocumentStreamsTest {
 		inTest.open(path)!!.run { close(); close() }
 		repeat(DocumentStreams.MAX_STREAMS) { assertNotNull(inTest.open(path)) }
 		assertNull(inTest.open(path))
+	}
+
+	@Test
+	fun `only a video that another app reads or has read lately counts as played`() {
+		var playedDuringRead = false
+		whenever(reader.read(any(), any())).thenAnswer {
+			seconds += 60
+			playedDuringRead = inTest.isVideoPlayed()
+			ByteArray(1)
+		}
+		inTest.open(path, forThumbnail = true)
+		metadata.mimeType = "audio/flac"
+		inTest.open(path)
+		assertFalse(inTest.isVideoPlayed())
+		metadata.mimeType = "video/mp4"
+		val video = inTest.open(path)!!
+		assertTrue(inTest.isVideoPlayed())
+
+		seconds = 20
+		assertFalse(inTest.isVideoPlayed())
+		video.read(0, 1)
+		assertTrue(playedDuringRead)
+		assertTrue(inTest.isVideoPlayed())
+		video.close()
+		assertFalse(inTest.isVideoPlayed())
 	}
 }

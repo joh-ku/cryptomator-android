@@ -343,7 +343,7 @@ class CryptomatorDocumentsProvider : DocumentsProvider() {
 	}
 
 	private fun thumbnailFlag(metadata: DocumentMetadataEntity): Int {
-		return if (metadata.isImage) Document.FLAG_SUPPORTS_THUMBNAIL else 0
+		return if (metadata.supportsThumbnail()) Document.FLAG_SUPPORTS_THUMBNAIL else 0
 	}
 
 	/**

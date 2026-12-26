@@ -10,9 +10,9 @@ import timber.log.Timber
 private val LOG = Timber.named("ThumbnailStore")
 
 /**
- * Previews of the images in vaults, one JPEG file per node and version of its content, in [directory]. Like the local
- * copies, they are kept until their node or its content changes or the cache is cleared, also while the vaults are
- * locked. The directory must not be in the cache directory, which the system clears when storage runs low.
+ * Previews of the images and videos in vaults, one JPEG file per node and version of its content, in [directory]. Like
+ * the local copies, they are kept until their node or its content changes or the cache is cleared, also while the vaults
+ * are locked. The directory must not be in the cache directory, which the system clears when storage runs low.
  *
  * A synced file's version is its modification date in the cloud, compared to the second. A file whose write waits for its
  * upload is told apart by its local copy and when that was last written, so that a local edit gets a new preview before

@@ -24,11 +24,12 @@ private val LOG = Timber.named("DocumentStreams")
  * Reads audio and video files of vaults in the cloud part by part, so that they can be played without being downloaded
  * first. Nothing of them is stored, neither encrypted nor decrypted. The streams of a vault end when it is locked.
  */
-class DocumentStreams(
+class DocumentStreams @JvmOverloads constructor(
 	private val metadataCache: DocumentMetadataCache,
 	private val contentCache: DocumentContentCache,
 	private val scheduler: CloudTaskScheduler,
-	private val contentRepository: CloudContentRepository<Cloud, CloudNode, CloudFolder, CloudFile>
+	private val contentRepository: CloudContentRepository<Cloud, CloudNode, CloudFolder, CloudFile>,
+	private val nanoTime: () -> Long = System::nanoTime
 ) {
 
 	private val streams: MutableSet<Stream> = ConcurrentHashMap.newKeySet()
@@ -38,7 +39,26 @@ class DocumentStreams(
 	 */
 	private val slots = Semaphore(MAX_STREAMS)
 
-	private inner class Stream(val vault: Vault, private val reader: CloudFileReader) : CloudFileReader by reader {
+	private inner class Stream(val vault: Vault, private val isForPlayingVideo: Boolean, private val reader: CloudFileReader) : CloudFileReader by reader {
+
+		@Volatile
+		private var isReading = false
+
+		@Volatile
+		private var lastRead = nanoTime()
+
+		val isPlayedVideo: Boolean
+			get() = isForPlayingVideo && (isReading || nanoTime() - lastRead < PLAYED_NANOS)
+
+		override fun read(position: Long, length: Int): ByteArray {
+			isReading = true
+			try {
+				return reader.read(position, length)
+			} finally {
+				lastRead = nanoTime()
+				isReading = false
+			}
+		}
 
 		override fun close() {
 			if (streams.remove(this)) {
@@ -49,12 +69,13 @@ class DocumentStreams(
 	}
 
 	/**
-	 * Opens the version of [path] that is in the cloud. The caller closes it.
+	 * Opens the version of [path] that is in the cloud. The caller closes it. [forThumbnail] tells that nobody plays it,
+	 * see [isVideoPlayed].
 	 *
 	 * @return null if the file has to be opened from its local copy instead: because it has a current one or one with
 	 * changes, because it is small or neither audio nor video, or because its cloud can't or won't read parts of it
 	 */
-	fun open(path: VaultPath, signal: CancellationSignal? = null): CloudFileReader? {
+	fun open(path: VaultPath, signal: CancellationSignal? = null, forThumbnail: Boolean = false): CloudFileReader? {
 		val metadata = metadataCache.requireCachedDocument(path)
 		val size = metadata.size
 		if (!metadata.isAudioOrVideo || metadata.isUploading || size == null || size < MIN_SIZE || contentCache.isPinned(path)) {
@@ -73,7 +94,7 @@ class DocumentStreams(
 			val cloudPath = inCloud()
 			// looked up, since the content of a file with a shortened name is elsewhere
 			val cloudFile = contentRepository.metadata(contentRepository.file(metadataCache.parentFolder(cloudPath), cloudPath.name)) ?: throw FileNotFoundException("${metadataCache.logId(path)} is gone from the cloud")
-			Stream(path.vault, contentRepository.openReader(cloudFile)).also(streams::add)
+			Stream(path.vault, metadata.isVideo && !forThumbnail, contentRepository.openReader(cloudFile)).also(streams::add)
 		}
 		opening.whenComplete { _, e ->
 			if (e != null) {
@@ -103,6 +124,14 @@ class DocumentStreams(
 	}
 
 	/**
+	 * Whether another app has read a video lately. That it is open doesn't tell, since VLC keeps a video open after it was
+	 * played. Thumbnails give way to it, but not to audio, which plays while files are browsed, see [ThumbnailGenerator].
+	 */
+	fun isVideoPlayed(): Boolean {
+		return streams.any { it.isPlayedVideo }
+	}
+
+	/**
 	 * Called whenever a vault was locked. Reading a stream of a locked vault fails anyway; this wipes what is left of it.
 	 */
 	fun closeLocked() {
@@ -120,5 +149,7 @@ class DocumentStreams(
 		 * Limits the memory that other apps can make the app use.
 		 */
 		const val MAX_STREAMS = 8
+
+		private const val PLAYED_NANOS = 10_000_000_000L
 	}
 }

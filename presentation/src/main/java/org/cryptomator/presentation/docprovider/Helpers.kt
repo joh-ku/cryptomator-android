@@ -71,7 +71,8 @@ internal fun requireWritable(path: VaultPath, licenseEnforcer: LicenseEnforcer, 
 }
 
 /**
- * The thumbnail of the image [metadata] at [path]. One that hasn't been made yet is asked for without waiting for it.
+ * The thumbnail of the image or video [metadata] at [path]. One that hasn't been made yet is asked for without waiting
+ * for it.
  *
  * @throws FileNotFoundException if it hasn't been made yet
  */

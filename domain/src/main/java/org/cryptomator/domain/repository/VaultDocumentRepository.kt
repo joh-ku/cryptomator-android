@@ -123,8 +123,8 @@ interface VaultDocumentRepository {
 	fun retryUploads(vault: Vault, paths: List<VaultPath>)
 
 	/**
-	 * Makes previews of the images among [files] in the background, the most recently asked for first. The listeners are
-	 * told about each one that is done.
+	 * Makes previews of the images and videos among [files] in the background, the most recently asked for first. The
+	 * listeners are told about each one that is done.
 	 */
 	fun ensureThumbnails(files: List<CloudFile>)
 

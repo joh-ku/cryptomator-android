@@ -25,6 +25,9 @@ class NetworkConnectionCheck @Inject internal constructor(private val context: C
 			return (networkInfo != null && networkInfo.isConnectedOrConnecting)
 		}
 
+	val isMetered: Boolean
+		get() = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+
 	fun checkWifiOnAndConnected(): Boolean {
 		val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 		val activeNetwork = connectivityManager.activeNetwork

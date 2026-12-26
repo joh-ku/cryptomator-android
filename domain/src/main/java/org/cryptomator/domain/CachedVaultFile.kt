@@ -5,8 +5,8 @@ import java.util.Date
 
 /**
  * A file of an unlocked vault as the cache of the vault's documents knows it, see [CachedVaultFolder]. [upload] tells
- * whether a local change of it waits for its upload or that upload failed, and [thumbnail] is a preview of an image, if
- * one has been made. Its [documentId], if known, finds it again after it was renamed or moved, like a folder's.
+ * whether a local change of it waits for its upload or that upload failed, and [thumbnail] is a preview of an image or
+ * video, if one has been made. Its [documentId], if known, finds it again after it was renamed or moved, like a folder's.
  */
 class CachedVaultFile(
 	override val parent: CachedVaultFolder,

@@ -28,6 +28,10 @@ class MimeTypes @Inject constructor(private val mimeTypeMap: MimeTypeMap) {
 		return fromFilename(filename)?.mediatype == "image"
 	}
 
+	fun supportsThumbnail(filename: String): Boolean {
+		return fromFilename(filename)?.mediatype.let { it == "image" || it == "video" }
+	}
+
 	fun isAudioOrVideo(filename: String): Boolean {
 		return fromFilename(filename)?.mediatype.let { it == "audio" || it == "video" }
 	}

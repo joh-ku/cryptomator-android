@@ -4,24 +4,29 @@ import org.cryptomator.data.db.dao.CachedFileDao
 import org.cryptomator.data.db.dao.DocumentMetadataDao
 import org.cryptomator.data.db.entities.DocumentMetadataEntity
 import android.provider.DocumentsContract
+import org.cryptomator.domain.Cloud
 import org.cryptomator.domain.CloudType
 import org.cryptomator.domain.Vault
 import org.cryptomator.domain.VaultPath
 import org.cryptomator.domain.exception.NetworkConnectionException
+import org.cryptomator.domain.repository.CloudFileReader
 import org.cryptomator.domain.usecases.ProgressAware
 import org.cryptomator.domain.usecases.cloud.DownloadState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import java.io.File
@@ -31,9 +36,16 @@ class ThumbnailGeneratorTest {
 	@TempDir
 	lateinit var directory: File
 
-	private val vault = Vault.aVault().withId(1L).withName("vault").withPath("/vault").withCloudType(CloudType.LOCAL).withPosition(0).withUnlocked(true).build()
+	private val cloud: Cloud = mock { on { requiresNetwork() } doReturn true; on { type() } doReturn CloudType.WEBDAV }
+	private val vault = Vault.aVault().withId(1L).withName("vault").withPath("/vault").withCloud(cloud).withPosition(0).withUnlocked(true).build()
 	private val metadataCache: DocumentMetadataCache = mock()
 	private val contentCache: DocumentContentCache = mock()
+	private val streams: DocumentStreams = mock()
+	private val scheduler = CloudTaskScheduler()
+	private val videoThumbnails: VideoThumbnails = mock()
+	private val stream: CloudFileReader = mock()
+	private var isMetered = false
+	private var waitForVideo: () -> Unit = { throw AssertionError() }
 	private val events = VaultDocumentEvents()
 	private val pending = ArrayDeque<Runnable>()
 	private val made = mutableListOf<String>()
@@ -202,6 +214,128 @@ class ThumbnailGeneratorTest {
 		assertEquals(2, downloaded.size)
 	}
 
+	@Test
+	fun `a large video is streamed, not downloaded, and its stream is closed`() {
+		val metadata = givenVideo()
+		val store = store(mock { on { loadByIds(any()) } doReturn listOf(metadata) })
+		whenever(videoThumbnails.fromStream(eq(stream), any())).thenReturn(JPEG)
+
+		generator(store) { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		assertNotNull(store.thumbnail(metadata))
+		verify(stream).close()
+		verify(contentCache, never()).downloadUnrecorded(any(), any(), any())
+	}
+
+	@Test
+	fun `a video with a current copy is read from it, also while the network is metered`() {
+		givenVideo(copy = true)
+		isMetered = true
+
+		generator { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		verify(videoThumbnails).fromFile(File(directory, "copy-film.mp4"))
+		verify(contentCache).release(File(directory, "copy-film.mp4"))
+		verify(streams, never()).open(any(), anyOrNull(), any())
+	}
+
+	@Test
+	fun `a small video is downloaded like an image`() {
+		givenVideo(size = DocumentStreams.MIN_SIZE - 1)
+
+		generator { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		verify(contentCache).downloadUnrecorded(eq(path("film.mp4")), any(), any())
+		verify(videoThumbnails).fromFile(any())
+	}
+
+	@Test
+	fun `nothing of a video is fetched while the network is metered, but it is tried again later`() {
+		givenVideo()
+		isMetered = true
+		val inTest = generator { null }
+
+		inTest.request(listOf(path("film.mp4")))
+		runPending()
+		verify(streams, never()).open(any(), anyOrNull(), any())
+		verify(contentCache, never()).downloadUnrecorded(any(), any(), any())
+
+		isMetered = false
+		inTest.request(listOf(path("film.mp4")))
+		runPending()
+		verify(videoThumbnails).fromStream(eq(stream), any())
+	}
+
+	@Test
+	fun `a large video that can't be streamed isn't downloaded`() {
+		givenVideo()
+		whenever(streams.open(any(), anyOrNull(), any())).thenReturn(null)
+
+		generator { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		verify(contentCache, never()).downloadUnrecorded(any(), any(), any())
+	}
+
+	@Test
+	fun `a video whose reading failed is tried again, unlike one that can't be decoded`() {
+		givenVideo()
+		whenever(videoThumbnails.fromStream(any(), any())).thenAnswer { throw NetworkConnectionException() }.thenReturn(null)
+		val inTest = generator { null }
+
+		repeat(3) {
+			inTest.request(listOf(path("film.mp4")))
+			runPending()
+		}
+
+		verify(videoThumbnails, times(2)).fromStream(any(), any())
+		verify(stream, times(2)).close()
+	}
+
+	@Test
+	fun `a thumbnail stops for a video that is played and is made once that has ended`() {
+		givenVideo()
+		var played = false
+		whenever(streams.isVideoPlayed()).thenAnswer { played }
+		var attempts = 0
+		whenever(videoThumbnails.fromStream(any(), any())).thenAnswer {
+			played = ++attempts == 1
+			it.getArgument<() -> Unit>(1)()
+			JPEG
+		}
+		waitForVideo = {
+			assertEquals(1, attempts)
+			played = false
+		}
+
+		generator { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		assertEquals(2, attempts)
+	}
+
+	@Test
+	fun `a thumbnail that is done after its vault was locked is dropped`() {
+		val metadata = givenVideo()
+		val store = store()
+		var locked = false
+		scheduler.isLocked = { locked }
+		whenever(videoThumbnails.fromStream(any(), any())).thenAnswer { locked = true; JPEG }
+
+		generator(store) { null }.request(listOf(path("film.mp4")))
+		runPending()
+
+		assertNull(store.thumbnail(metadata))
+	}
+
+	private fun givenVideo(size: Long = DocumentStreams.MIN_SIZE, copy: Boolean = false): DocumentMetadataEntity {
+		whenever(streams.open(eq(path("film.mp4")), anyOrNull(), eq(true))).thenReturn(stream)
+		return givenImage("film.mp4", id = 1, mimeType = "video/mp4", copy = copy).apply { this.size = size }
+	}
+
 	private data class Folder(val path: VaultPath)
 
 	private fun givenImage(name: String, id: Long, lastModified: Long = 5_000, mimeType: String = "image/jpeg", copy: Boolean = true): DocumentMetadataEntity {
@@ -224,7 +358,7 @@ class ThumbnailGeneratorTest {
 	}
 
 	private fun generator(store: ThumbnailStore = store(), makeThumbnail: (File) -> ByteArray?): ThumbnailGenerator {
-		return ThumbnailGenerator(store, metadataCache, contentCache, events, File(directory, "tmp"), { pending.addLast(it) }, makeThumbnail)
+		return ThumbnailGenerator(store, metadataCache, contentCache, streams, scheduler, events, File(directory, "tmp"), { isMetered }, { pending.addLast(it) }, videoThumbnails, { waitForVideo() }, makeThumbnail)
 	}
 
 	private fun runPending() {

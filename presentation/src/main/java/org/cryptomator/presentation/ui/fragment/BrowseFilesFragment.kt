@@ -55,7 +55,7 @@ class BrowseFilesFragment : BaseFragment<FragmentBrowseFilesBinding>(FragmentBro
 	private val refreshListener = SwipeRefreshLayout.OnRefreshListener { browseFilesPresenter.onRefreshTriggered(folder) }
 
 	/**
-	 * The images shown without their thumbnail since the last report, in the order they were bound.
+	 * The images and videos shown without their thumbnail since the last report, in the order they were bound.
 	 */
 	private val missingThumbnails = LinkedHashSet<CloudFileModel>()
 
